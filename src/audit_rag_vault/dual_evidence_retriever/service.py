@@ -86,6 +86,18 @@ class DualEvidenceRetrieverService:
         )
         allowed_rev_set = set(acl_summary.allowed_revision_ids)
         denied_rev_ids = tuple(sorted({d.revision_id for d in acl_summary.denied_decisions}))
+        # Disclosure-relevant denial reasons: only denials inside the queried engagement.
+        # Cross-engagement candidates are routinely scope-pruned by design and must not
+        # taint the requester's trust signals used by the disclosure adjudicator.
+        denied_reason_codes = tuple(
+            sorted(
+                {
+                    d.reason_code
+                    for d in acl_summary.denied_decisions
+                    if d.engagement_id == engagement_id
+                }
+            )
+        )
         pruned_rev_ids = tuple(
             sorted(rid for rid in unique_candidates if rid not in active_rev_set)
         )
@@ -122,6 +134,7 @@ class DualEvidenceRetrieverService:
                     blocked_revision_ids=cached.blocked_revision_ids,
                     pruned_revision_ids=cached.pruned_revision_ids,
                     hits=cached.hits,
+                    denied_reason_codes=cached.denied_reason_codes,
                 )
 
         # Pre-filter strictly BEFORE scoring so unauthorized/superseded texts never influence IDF or ranks
@@ -169,6 +182,7 @@ class DualEvidenceRetrieverService:
             blocked_revision_ids=denied_rev_ids,
             pruned_revision_ids=pruned_rev_ids,
             hits=tuple(fused_hits),
+            denied_reason_codes=denied_reason_codes,
         )
         if not bypass_cache:
             self._cache.put(cache_key, response)

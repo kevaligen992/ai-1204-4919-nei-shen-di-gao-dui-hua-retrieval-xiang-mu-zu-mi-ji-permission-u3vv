@@ -49,6 +49,16 @@
       "grant_start": "2026-04-01T00:00:00Z",
       "grant_end": "2026-12-31T00:00:00Z",
       "revoked": false
+    },
+    {
+      "grant_id": "GRT-SUN-FIN-01",
+      "auditor_id": "auditor_sun",
+      "role": "SENIOR_AUDITOR",
+      "engagement_id": "ENG-2026-FIN-01",
+      "max_clearance": "CONFIDENTIAL",
+      "grant_start": "2026-01-01T00:00:00Z",
+      "grant_end": "2026-12-31T00:00:00Z",
+      "revoked": true
     }
   ]
 }

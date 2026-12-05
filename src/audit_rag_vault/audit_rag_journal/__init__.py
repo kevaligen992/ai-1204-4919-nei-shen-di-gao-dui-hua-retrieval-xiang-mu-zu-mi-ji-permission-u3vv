@@ -3,6 +3,7 @@
 from .contracts import (
     ComplianceJournalEntry,
     JournalExportResult,
+    JournalRecordOutcome,
     JournalSummaryMetrics,
     LeakageInvariantCheck,
 )
@@ -12,6 +13,7 @@ __all__ = [
     "AuditRagJournalService",
     "ComplianceJournalEntry",
     "JournalExportResult",
+    "JournalRecordOutcome",
     "JournalSummaryMetrics",
     "LeakageInvariantCheck",
 ]

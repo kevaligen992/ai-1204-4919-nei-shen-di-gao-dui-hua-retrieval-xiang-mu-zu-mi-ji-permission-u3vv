@@ -83,6 +83,7 @@ class VaultPolicy:
     clearance: dict[str, Any]
     retrieval: dict[str, Any]
     verification: dict[str, Any]
+    disclosure: dict[str, Any]
 
     def digest(self) -> str:
         return compute_stable_digest(dataclasses.asdict(self))
@@ -132,6 +133,17 @@ def default_policy_dict() -> dict[str, Any]:
             "min_token_overlap": 0.22,
             "strict_numeric_match": True,
         },
+        "disclosure": {
+            "mode": "adaptive",
+            "explicit_roles": ["SENIOR_AUDITOR", "ENGAGEMENT_PARTNER", "COMPLIANCE_ADMIN"],
+            "privileged_roles": ["ENGAGEMENT_PARTNER", "COMPLIANCE_ADMIN", "AUDIT_COMMITTEE"],
+            "probe_threshold": 2,
+            "elevation_channel": "项目组密级管理员工单流",
+            "redaction_marker": "[REDACTED-CLASSIFIED]",
+            "opaque_code": "ABSTAIN_OOD_LOW_CONFIDENCE",
+            "opaque_message": "未检索到与当前核查问题相关的有效现行底稿。",
+            "ood_message": "校准后证据置信度不足或问题超出授权底稿分布范围，已触发安全拒识。",
+        },
     }
 
 
@@ -146,7 +158,14 @@ def load_vault_policy(policy_path: str | Path | None = None) -> VaultPolicy:
         path = Path(policy_path)
         if path.is_file():
             loaded = json.loads(path.read_text(encoding="utf-8"))
-            for section in ("chunking", "beam_rewrite", "clearance", "retrieval", "verification"):
+            for section in (
+                "chunking",
+                "beam_rewrite",
+                "clearance",
+                "retrieval",
+                "verification",
+                "disclosure",
+            ):
                 if isinstance(loaded.get(section), dict):
                     raw[section].update(loaded[section])
             if isinstance(loaded.get("policy_version"), str):
@@ -158,6 +177,7 @@ def load_vault_policy(policy_path: str | Path | None = None) -> VaultPolicy:
         clearance=dict(raw["clearance"]),
         retrieval=dict(raw["retrieval"]),
         verification=dict(raw["verification"]),
+        disclosure=dict(raw["disclosure"]),
     )
 
 

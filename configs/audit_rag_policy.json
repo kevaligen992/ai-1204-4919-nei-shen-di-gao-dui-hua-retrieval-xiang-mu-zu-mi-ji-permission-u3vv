@@ -40,5 +40,16 @@
     "ood_energy_threshold": -0.38,
     "min_token_overlap": 0.22,
     "strict_numeric_match": true
+  },
+  "disclosure": {
+    "mode": "adaptive",
+    "explicit_roles": ["SENIOR_AUDITOR", "ENGAGEMENT_PARTNER", "COMPLIANCE_ADMIN"],
+    "privileged_roles": ["ENGAGEMENT_PARTNER", "COMPLIANCE_ADMIN", "AUDIT_COMMITTEE"],
+    "probe_threshold": 2,
+    "elevation_channel": "项目组密级管理员工单流",
+    "redaction_marker": "[REDACTED-CLASSIFIED]",
+    "opaque_code": "ABSTAIN_OOD_LOW_CONFIDENCE",
+    "opaque_message": "未检索到与当前核查问题相关的有效现行底稿。",
+    "ood_message": "校准后证据置信度不足或问题超出授权底稿分布范围，已触发安全拒识。"
   }
 }

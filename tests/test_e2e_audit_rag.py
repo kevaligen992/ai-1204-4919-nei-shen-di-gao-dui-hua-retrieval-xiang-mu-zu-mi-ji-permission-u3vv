@@ -1,4 +1,4 @@
-"""End-to-end integration tests covering the 7-module pipeline, CLI, and HTTP dispatch."""
+"""End-to-end integration tests covering the 8-module pipeline, CLI, and HTTP dispatch."""
 
 from __future__ import annotations
 
@@ -58,6 +58,36 @@ class TestEndToEndAuditRagVault(unittest.TestCase):
             self.assertTrue(deg["unicode_financial_symbols"]["all_token_offsets_exact"])
             self.assertEqual(deg["unicode_financial_symbols"]["amount_raw_slice"], "￥１，２８０，５００．００")
             self.assertEqual(deg["journal_summary"]["zero_leakage_violations"], 0)
+
+            # M8 disclosure caliber adjudication outcomes
+            disc = deg["denial_disclosure"]
+            self.assertEqual(disc["explicit_elevation_path"]["caliber"], "EXPLICIT_INTERCEPT_NOTICE")
+            self.assertTrue(disc["explicit_elevation_path"]["elevation_guidance_offered"])
+            self.assertEqual(disc["opaque_revoked_account"]["caliber"], "OPAQUE_NO_MATCH")
+            self.assertEqual(disc["opaque_revoked_account"]["outward_blocked_count"], 0)
+            self.assertEqual(disc["opaque_probe_escalation"]["caliber"], "OPAQUE_NO_MATCH")
+            self.assertTrue(disc["opaque_probe_escalation"]["probe_detected"])
+            self.assertTrue(disc["opaque_message_matches_no_match"])
+
+            # M2 cross-engagement follow-up focus quarantine
+            xeng = deg["cross_engagement_followup_guard"]
+            self.assertTrue(xeng["reset_triggered"])
+            self.assertFalse(xeng["carried_subject_leaked"])
+
+            # M7 idempotent same-order retry
+            idem = deg["idempotent_journal_retry"]
+            self.assertFalse(idem["first_deduplicated"])
+            self.assertTrue(idem["second_deduplicated"])
+            self.assertTrue(idem["same_entry_id"])
+            self.assertEqual(idem["entries_for_request"], 1)
+            self.assertEqual(idem["total_after"], idem["total_before"] + 1)
+            self.assertEqual(idem["deduplicated_retries"], 1)
+
+            # Clearance-scoped export redaction
+            red = deg["scoped_export_redaction"]
+            self.assertGreater(red["anonymous_redacted_spans"], 0)
+            self.assertGreater(red["intern_redacted_spans"], 0)
+            self.assertEqual(red["partner_redacted_spans"], 0)
         finally:
             engine.close()
 
@@ -195,6 +225,104 @@ class TestEndToEndAuditRagVault(unittest.TestCase):
             code, missing = dispatch("GET", "/api/nonexistent", None, router=router)
             self.assertEqual(code, 404)
             self.assertEqual(missing["error"]["code"], "ROUTE_NOT_FOUND")
+        finally:
+            engine.close()
+
+    def test_http_disclosure_boundaries_and_compliance_report_privilege(self) -> None:
+        engine = AuditRagVaultEngine(db_path=":memory:")
+        engine.load_sample_vault()
+        router = AuditVaultRouter(engine)
+        try:
+            # Unauthorized high-clearance probe: outward answer is caliber-adjusted,
+            # compliance report stripped for non-privileged auditor
+            code, res = dispatch(
+                "POST",
+                "/api/query",
+                {
+                    "session_id": "HTTP-DISC-1",
+                    "auditor_id": "intern_wu",
+                    "engagement_id": "ENG-2026-FIN-01",
+                    "query_ts": "2026-08-15T10:30:00Z",
+                    "utterance": "查询 1002.09-RMB 关联方晟泰控股商业承兑汇票贴现金额",
+                    "request_id": "REQ-HTTP-1",
+                },
+                router=router,
+            )
+            self.assertEqual(code, 200)
+            self.assertTrue(res["abstained"])
+            self.assertEqual(res["abstention_code"], "ABSTAIN_OOD_LOW_CONFIDENCE")
+            self.assertEqual(res["blocked_unauthorized_count"], 0)
+            self.assertNotIn("compliance_report", res)
+
+            # Same-order retry over HTTP: recorded once
+            code, retry = dispatch(
+                "POST",
+                "/api/query",
+                {
+                    "session_id": "HTTP-DISC-1",
+                    "auditor_id": "intern_wu",
+                    "engagement_id": "ENG-2026-FIN-01",
+                    "query_ts": "2026-08-15T10:30:00Z",
+                    "utterance": "查询 1002.09-RMB 关联方晟泰控股商业承兑汇票贴现金额",
+                    "request_id": "REQ-HTTP-1",
+                },
+                router=router,
+            )
+            self.assertEqual(code, 200)
+            self.assertTrue(retry["deduplicated"])
+            self.assertEqual(retry["entry_id"], res["entry_id"])
+
+            # Privileged partner may include the compliance report; intern may not
+            code, forbidden = dispatch(
+                "POST",
+                "/api/compliance/answer-report",
+                {
+                    "requester_id": "intern_wu",
+                    "query_ts": "2026-08-15T10:35:00Z",
+                    "request_id": "REQ-HTTP-1",
+                },
+                router=router,
+            )
+            self.assertEqual(code, 403)
+            self.assertEqual(forbidden["error"]["code"], "COMPLIANCE_REPORT_FORBIDDEN")
+
+            code, report = dispatch(
+                "POST",
+                "/api/compliance/answer-report",
+                {
+                    "requester_id": "partner_zhao",
+                    "query_ts": "2026-08-15T10:35:00Z",
+                    "request_id": "REQ-HTTP-1",
+                },
+                router=router,
+            )
+            self.assertEqual(code, 200)
+            self.assertEqual(report["internal_abstention_code"], "ABSTAIN_UNAUTHORIZED")
+            self.assertEqual(report["disclosure"]["caliber"], "OPAQUE_NO_MATCH")
+
+            # Revision read-back redacts 原文 for unauthorized requesters
+            code, revs = dispatch(
+                "GET",
+                "/api/revisions?auditor_id=intern_wu&query_ts=2026-08-15T10:30:00Z",
+                None,
+                router=router,
+            )
+            self.assertEqual(code, 200)
+            by_id = {r["revision_id"]: r for r in revs["revisions"]}
+            self.assertIn("content", by_id["REV-AR-101-V2"])
+            self.assertNotIn("content", by_id["REV-CASH-309-V1"])
+
+            # Journal export redacts 原文 spans for anonymous requester
+            with tempfile.TemporaryDirectory() as tmpdir:
+                export_path = str(Path(tmpdir) / "export.json")
+                code, exported = dispatch(
+                    "POST",
+                    "/api/journal/export",
+                    {"export_path": export_path, "requester_id": "", "query_ts": "2026-08-15T10:30:00Z"},
+                    router=router,
+                )
+                self.assertEqual(code, 200)
+                self.assertGreater(exported["redacted_span_count"], 0)
         finally:
             engine.close()
 

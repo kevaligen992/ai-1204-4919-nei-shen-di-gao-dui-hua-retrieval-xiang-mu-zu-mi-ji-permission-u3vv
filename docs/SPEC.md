@@ -1,6 +1,6 @@
 # 规格与数据契约（SPEC）· audit_rag_vault
 
-本文档定义 `audit_rag_vault` 七个独立模块之间的数据契约、数学评分公式、状态不变量、误差容限以及异常原因码清单。
+本文档定义 `audit_rag_vault` 八个独立模块之间的数据契约、数学评分公式、状态不变量、误差容限以及异常原因码清单。
 
 ---
 
@@ -18,6 +18,8 @@
   - `M6 citation_span_verifier` → 仅通过公开契约/服务门面引用 `M1`, `M4`
 - **Level 3**：
   - `M7 audit_rag_journal` → 仅通过公开契约引用 `M2`, `M4`, `M6`
+- **Level 4**：
+  - `M8 denial_disclosure_adjudicator` → 仅通过公开契约/服务门面引用 `M3`, `M7`（回查面原文裁剪另由编排层注入 `M5` 修订元数据查询）
 
 跨模块导入严禁穿透目标子包私有算法实现文件，所有编排由 `cli.py` 与 `api.py` 串联。
 
@@ -80,6 +82,21 @@
   $$(\text{cited\_revisions} \cup \text{returned\_hits}) \cap (\text{blocked\_revisions} \cup \text{pruned\_revisions}) = \emptyset$$
 - 违反零泄密断言时拒绝写入台账并抛出 `COMPLIANCE_LEAKAGE_VIOLATION`。
 - 导出采用「同目录临时文件 + `fsync` + `os.replace`」原子替换，避免半写入损坏文件。
+- **幂等记账不变量**：调用方提供 `request_id`（业务单号）时，`entry_id = JRN-\text{SHA256}(\text{request\_id})[:14]`，台账以 `INSERT ... ON CONFLICT(entry_id) DO NOTHING` 落盘；同单重试返回首次持久化的条目并标记 `deduplicated=true`，聚合指标 `total_queries` 不重复计数，`deduplicated_retries` 计数器递增。未提供 `request_id` 时按会话轮次内容派生条目键，每轮独立记账。
+
+### 2.8 拒答披露口径裁定与原文裁剪（M8）
+
+- 口径枚举：`EXPLICIT_INTERCEPT_NOTICE`（明示拦截 + 提权引导）/ `OPAQUE_NO_MATCH`（统一模糊拒答）/ `NOT_REQUIRED`（非安全拒答直通）。
+- 策略模式 `disclosure.mode`：`explicit`（强制明示）/ `opaque`（强制模糊）/ `adaptive`（默认，按信号裁定）。
+- 自适应裁定规则（按序适用）：
+  1. 拒绝原因命中不可信集合 `{GRANT_REVOKED, NO_ACTIVE_GRANT, ENGAGEMENT_SCOPE_MISMATCH}` → 模糊（`PRINCIPAL_NOT_IN_GOOD_STANDING`）；
+  2. 该审计师历史越权拒答数 `>= probe_threshold` → 模糊并标记 `probe_detected`（`REPEATED_PROBE_PATTERN`）；
+  3. 持有有效授权且角色属于 `explicit_roles` → 明示（`ELEVATION_PATH_AVAILABLE`），文案含提权通道但**不回显科目代码/版本号**；
+  4. 其余 → 模糊（`NO_ELEVATION_PATH`）。
+- 模糊口径对外同形要求：对外拒答码恒为 `ABSTAIN_OOD_LOW_CONFIDENCE`；对外文案按该请求者可检索语料镜像真实无匹配形态——`eligible_chunk_count = 0` 时用空库拒识文案，否则用校准 OOD 拒识文案；对外 `blocked_unauthorized_count` 归零。真实内部码、拦截计数与裁定理由仅留存于合规答复报告（台账 `disclosure` 字段）。
+- 拒绝原因码裁剪：检索层上报的 `denied_reason_codes` 仅统计**所查项目组内**候选的拒绝原因，跨项目组候选的例行范围裁剪不污染主体信任信号。
+- 回查面原文裁剪（回查底稿 `/api/revisions`、回查授权 `/api/grants`、台账回查/导出）：原文（`content`、`raw_text`、`quoted_raw`、落地句文本）仅当请求者在查看时刻持有覆盖该版本「项目组 + 密级」的有效授权时可见，否则替换为 `redaction_marker`；匿名请求者全部裁剪。授权列表对非特权请求者仅返回本人行；合规答复报告仅 `privileged_roles` 可调取。
+- 跨项目组追问隔离：会话焦点状态绑定 `engagement_id`，追问轮次项目组变更时清空继承焦点（科目/主题/期间）后再改写，置 `cross_engagement_reset=true` 并记入台账。
 
 ---
 
@@ -100,3 +117,6 @@
 | `ABSTAIN_OOD_LOW_CONFIDENCE` | M6 | 校准后置信度不足或域外问题触发拒识 |
 | `ABSTAIN_UNGROUNDED_CLAIM` | M6 | 候选陈述存在数值篡改或原文偏移不匹配 |
 | `COMPLIANCE_LEAKAGE_VIOLATION` | M7 | 台账落盘前检测到越权或失效版本泄密 |
+| `JOURNAL_DEDUP_LOOKUP_FAILED` | M7 | 幂等冲突后回读原条目失败（防御性） |
+| `COMPLIANCE_REPORT_FORBIDDEN` | M8 | 非特权角色调取合规答复报告（HTTP 403） |
+| `COMPLIANCE_REPORT_NOT_FOUND` | M8 | 指定 entry_id/request_id 无对应台账条目（HTTP 404） |

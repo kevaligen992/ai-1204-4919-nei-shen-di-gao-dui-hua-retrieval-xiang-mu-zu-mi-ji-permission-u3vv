@@ -46,6 +46,8 @@ class ComplianceJournalEntry:
     cited_revision_ids: tuple[str, ...]
     leakage_check: LeakageInvariantCheck
     report_payload: dict[str, Any]
+    request_id: str | None = None
+    disclosure: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -67,6 +69,24 @@ class ComplianceJournalEntry:
             "cited_revision_ids": list(self.cited_revision_ids),
             "leakage_check": self.leakage_check.to_dict(),
             "report_payload": self.report_payload,
+            "request_id": self.request_id,
+            "disclosure": self.disclosure,
+        }
+
+
+@dataclasses.dataclass(frozen=True)
+class JournalRecordOutcome:
+    """Idempotent recording outcome: the persisted entry plus retry-dedup telemetry."""
+
+    entry: ComplianceJournalEntry
+    deduplicated: bool
+    request_id: str | None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "entry": self.entry.to_dict(),
+            "deduplicated": self.deduplicated,
+            "request_id": self.request_id,
         }
 
 
@@ -81,6 +101,7 @@ class JournalSummaryMetrics:
     total_inactive_prunes: int
     zero_leakage_violations: int
     cache_hits: int
+    deduplicated_retries: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return dataclasses.asdict(self)

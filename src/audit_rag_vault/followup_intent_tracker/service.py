@@ -28,12 +28,31 @@ class FollowupIntentTrackerService:
         self.config = config or BeamRewriteConfig()
         self.config.validate()
 
-    def initial_state(self, session_id: str) -> TrackerState:
-        return TrackerState(session_id=session_id)
+    def initial_state(self, session_id: str, engagement_id: str = "") -> TrackerState:
+        return TrackerState(session_id=session_id, engagement_id=engagement_id.strip())
 
     def rewrite_turn(self, turn: DialogueTurn, state: TrackerState) -> RewriteResult:
-        """Resolve follow-up pronouns from prior state, decode BIO slots, and run beam rewrite."""
+        """Resolve follow-up pronouns from prior state, decode BIO slots, and run beam rewrite.
+
+        Cross-engagement guard: when the turn arrives under a different non-empty
+        engagement_id than the carried state, the inherited focus (subject codes,
+        topics, periods) is quarantined before rewriting so a cross-project-team
+        follow-up cannot smuggle prior engagement context into the new query.
+        """
         utterance = turn.utterance.strip()
+        turn_engagement = turn.engagement_id.strip()
+        cross_engagement_reset = bool(
+            state.engagement_id
+            and turn_engagement
+            and turn_engagement != state.engagement_id
+        )
+        if cross_engagement_reset:
+            state = TrackerState(
+                session_id=state.session_id,
+                turn_count=state.turn_count,
+                engagement_id=turn_engagement,
+            )
+
         units = segment_for_bio(utterance)
         bio_tags = viterbi_decode_bio(units)
         if not verify_bio_sequence(bio_tags):
@@ -94,6 +113,7 @@ class FollowupIntentTrackerService:
             active_entities=state.active_entities,
             active_periods=merged_periods,
             turn_count=state.turn_count + 1,
+            engagement_id=turn_engagement or state.engagement_id,
         )
         return RewriteResult(
             original_utterance=utterance,
@@ -103,6 +123,7 @@ class FollowupIntentTrackerService:
             slots=tuple(slots),
             candidates=tuple(candidates),
             updated_state=updated,
+            cross_engagement_reset=cross_engagement_reset,
         )
 
     def run_dialogue(self, session_id: str, turns: Sequence[DialogueTurn]) -> list[RewriteResult]:

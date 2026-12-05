@@ -3,7 +3,7 @@
 ## 1. 系统定位与架构概览
 
 - 领域：AI/ML - 搜索与推荐
-- 核心机制：面向内部审计底稿核查的多轮对话 RAG 后端引擎，串联原文字符级偏移索引、长度归一化防循环改写束搜索、项目组密级与半开授权窗前置裁剪、底稿修订替代链环/重叠检测与指纹缓存失效、双路 BM25 + 向量 RRF/IPS 秩融合检索、温度校准置信拒识与 SQLite WAL 零泄密合规台账。
+- 核心机制：面向内部审计底稿核查的多轮对话 RAG 后端引擎，串联原文字符级偏移索引、长度归一化防循环改写束搜索、项目组密级与半开授权窗前置裁剪、底稿修订替代链环/重叠检测与指纹缓存失效、双路 BM25 + 向量 RRF/IPS 秩融合检索、温度校准置信拒识、拒答披露口径裁定与原文裁剪，以及 request_id 幂等的 SQLite WAL 零泄密合规台账。
 - 使用者与场景：内部审计师与合规复核团队在多项目隔离与底稿频繁修订环境下进行多轮追问核查，严格阻断越权密级泄密、过期/作废底稿引用与域外幻觉回答。
 - **业务对象与输出**：对象：审计师多轮底稿核查提问与底稿密级 ACL/修订链；结果：严禁越权泄密与过期底稿引用的逐句核验答复报告
 - **运行与存储基线**：零第三方运行时依赖；持久化采用本地 SQLite WAL 事务与原子 JSON 快照写入，支持只读目录挂载下自动回退临时运行目录。
@@ -21,6 +21,7 @@
 | 底稿修订失效链 | 维护底稿修订替代图、拦截环依赖与生效窗重叠并输出版本配置失效指纹 | `POST /api/revisions/register` | `src/audit_rag_vault/revision_expiry_chain/lineage_graph.py` `src/audit_rag_vault/revision_expiry_chain/contracts.py` `src/audit_rag_vault/revision_expiry_chain/service.py` | `tests/test_revision_expiry_chain.py` |
 | 逐句引用核验与拒识 | 校验逐句原文偏移与数值一致性并执行温度缩放概率校准与 OOD 能量拒识 | `POST /api/verify` | `src/audit_rag_vault/citation_span_verifier/grounding_calibrator.py` `src/audit_rag_vault/citation_span_verifier/contracts.py` `src/audit_rag_vault/citation_span_verifier/service.py` | `tests/test_citation_span_verifier.py` |
 | 合规台账与原子导出 | 校验零泄密不变量、落盘 SQLite WAL 合规核查台账并原子导出 JSON 快照 | `POST /api/journal/export` | `src/audit_rag_vault/audit_rag_journal/compliance_ledger.py` `src/audit_rag_vault/audit_rag_journal/contracts.py` `src/audit_rag_vault/audit_rag_journal/service.py` | `tests/test_audit_rag_journal.py` |
+| 拒答披露口径裁定 | 裁定越权拒答披露口径（明示拦截 vs 统一模糊）、产出合规答复报告并对回查底稿/授权/台账导出执行原文裁剪 | `POST /api/compliance/answer-report` | `src/audit_rag_vault/denial_disclosure_adjudicator/adjudicator.py` `src/audit_rag_vault/denial_disclosure_adjudicator/redactor.py` `src/audit_rag_vault/denial_disclosure_adjudicator/contracts.py` `src/audit_rag_vault/denial_disclosure_adjudicator/service.py` | `tests/test_denial_disclosure_adjudicator.py` |
 
 ## 3. 边界条件与可靠性设计
 
@@ -35,6 +36,8 @@
 | 多字节混排与偏移映射保真 | 中英混排、全角金额（`￥１，２８０，５００．００`）、组合重音（`Cafe\u0301`）与 Emoji 下引用偏移错位；直觉处理易导致：直接在 NFKC/小写字符串上算下标，切回原文发生截断错位 | 维护字符簇级 NFKC 到原文 `[start, end)` 映射并保护科目代码与金额词元，逐字校验通过 | `src/audit_rag_vault/workpaper_chunk_indexer/span_segmenter.py:39` | `tests/test_workpaper_chunk_indexer.py::TestWorkpaperChunkIndexer::test_unicode_nfkc_combining_and_emoji_exact_offsets` |
 | 束搜索预算与合法序列约束 | 多轮改写束搜索偏好极短空串、陷入复读循环，或 BIO 槽位出现 `O -> I-SUBJ` 非法转移；直觉处理易导致：改写退化为单字残缺词、重复词死循环或产出断裂槽位标签 | 应用 Wu 长度归一化与 n-gram 重复阻断，Viterbi 对非法 BIO 转移施加 `-1e9` 硬掩码 | `src/audit_rag_vault/followup_intent_tracker/rewrite_beam.py:221` | `tests/test_followup_intent_tracker.py::TestFollowupIntentTracker::test_length_normalized_beam_blocks_short_collapse_and_loops` |
 | 多路异构分数融合与位置纠偏 | BM25 与向量余弦异构分数直接相加被单路垄断，或历史高曝光旧底稿压制低曝光定稿；直觉处理易导致：词法分放大 250 倍后完全主导排序，新定稿被埋没 | 使用基于秩序的 RRF 融合（正尺度缩放严格不变）并结合符号门控 IPS 逆倾向纠偏 | `src/audit_rag_vault/dual_evidence_retriever/rrf_ranker.py:140` | `tests/test_dual_evidence_retriever.py::TestDualEvidenceRetriever::test_rrf_ranking_strictly_invariant_to_250x_channel_scale_shift` |
+| 越权拒答的披露口径 | 明示密级拦截便于申请提权却旁证涉密底稿存在；统一模糊拒答堵存在性探测却降低协查效率；直觉处理易导致：固定口径顾此失彼，或拒答文案泄露科目级存在性 | M8 按主体可信度（撤权/无授权/跨组一律模糊）、探测频次（达阈值强制模糊并标记）与提权路径（有效授权 + 可提权角色给明示）自适应裁定；模糊口径与真实无匹配同形，裁定全文入合规答复报告仅供特权角色 | `src/audit_rag_vault/denial_disclosure_adjudicator/adjudicator.py:30` | `tests/test_denial_disclosure_adjudicator.py::TestDisclosureCaliberAdjudication` |
+| 同单重试与跨组追问 | 客户端重试导致台账重复记账；同会话跨项目组追问继承上一项目焦点形成跨组推理信道 | `request_id` 派生条目键幂等落盘、重试去重计数；会话焦点绑定 `engagement_id`，跨组轮次清空继承焦点后改写 | `src/audit_rag_vault/audit_rag_journal/compliance_ledger.py:105` `src/audit_rag_vault/followup_intent_tracker/service.py:34` | `tests/test_audit_rag_journal.py::TestAuditRagJournal::test_same_request_id_retry_is_recorded_exactly_once` |
 | 版本与参数变更缓存自动失效 | 底稿替代/作废、授权撤销或检索超参变更后仍静默复用旧查询缓存；直觉处理易导致：审计师继续读到已废止底稿或已失效策略产生的陈旧命中 | 以 `code_version + policy_digest + lineage_digest + acl_digest + config_digest` 构造复合指纹键自动失效 | `src/audit_rag_vault/revision_expiry_chain/lineage_graph.py:121` | `tests/test_revision_expiry_chain.py::TestRevisionExpiryChain::test_fingerprint_invalidates_on_revision_supersede_revoke_or_policy_change` |
 
 ## 4. 核心不变式与一致性约束
@@ -42,6 +45,10 @@
 - **零泄密不变量**：任意一次核查问答返回命中集合与逐句引用集合与未授权密级集合、已替代/作废版本集合的交集必须严格为空；违反时 `audit_rag_journal` 拒绝落盘并抛出 `COMPLIANCE_LEAKAGE_VIOLATION`。
 - **原文逐字一致不变量**：所有通过核验的 `CitationSpan` 必须满足 `raw_revision_content[char_start:char_end] == quoted_raw`，且句中出现的金额与百分比均需在引用原文中得到数值匹配。
 - **跨模块失效传播不变量**：`revision_expiry_chain` 或 `clearance_acl_gate` 在 SQLite WAL 中发生任意版本替代/撤销或授权变更后，其摘要指纹立即变化，触发 `dual_evidence_retriever` 缓存自动失效并重算最新授权活跃版本。
+- **披露口径同形不变量**：裁定为 `OPAQUE_NO_MATCH` 的越权拒答，其对外拒答码、拒答文案与拦截计数必须与同一请求者面对真实无匹配时的响应完全一致；真实内部码与裁定理由仅出现在特权角色可调的合规答复报告中。
+- **回查面裁剪不变量**：回查底稿、回查授权、台账回查与导出任一表面均不得输出请求者当前有效授权（项目组 + 密级）之外的底稿原文；匿名请求者全部裁剪。
+- **幂等记账不变量**：同一 `request_id` 的业务单无论重试多少次，台账仅记账一次，`total_queries` 不重复计数，`deduplicated_retries` 记录去重次数。
+- **跨组追问隔离不变量**：会话焦点状态绑定项目组，追问轮次项目组变更时继承焦点（科目/主题/期间）必须先清空再改写，禁止跨项目组借追问传递上下文。
 
 ## 5. 运行边界与非目标范围
 

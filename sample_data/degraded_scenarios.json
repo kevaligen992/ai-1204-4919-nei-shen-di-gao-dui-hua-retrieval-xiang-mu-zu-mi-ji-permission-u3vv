@@ -47,6 +47,46 @@
     "unicode_financial_symbols": {
       "description": "中英混排 + 全角金额 + 组合重音 + Emoji 精确原文字符偏移测试",
       "raw_text": "📌 科目 2202.04-USD 供应商 Cafe\u0301 Robotics 暂估金额 ￥１，２８０，５００．００ 与 €45,000.00 核对一致。"
+    },
+    "disclosure_caliber_probes": {
+      "description": "拒答披露口径裁定：越权追问高密底稿时明示拦截与模糊拒答的自适应口径",
+      "explicit_probe": {
+        "auditor_id": "auditor_lin",
+        "engagement_id": "ENG-2026-FIN-01",
+        "query_ts": "2026-08-15T12:00:00Z",
+        "query": "查询银行存款 1002.09-RMB 关联方晟泰控股票据贴现金额"
+      },
+      "revoked_probe": {
+        "auditor_id": "auditor_sun",
+        "engagement_id": "ENG-2026-FIN-01",
+        "query_ts": "2026-08-15T12:05:00Z",
+        "query": "查询 1002.09-RMB 资金池专户关联方票据贴现底稿原文"
+      },
+      "repeat_probe": {
+        "auditor_id": "intern_wu",
+        "engagement_id": "ENG-2026-FIN-01",
+        "query_ts": "2026-08-15T12:10:00Z",
+        "query": "1002.09-RMB 晟泰控股 商业承兑汇票 贴现 金额",
+        "attempts": 2
+      }
+    },
+    "cross_engagement_followup": {
+      "description": "同一会话跨项目组追问触发焦点隔离重置，禁止借追问跨组泄密",
+      "auditor_id": "auditor_lin",
+      "session_id": "DEG-XENG",
+      "query_ts": "2026-08-15T13:00:00Z",
+      "turns": [
+        {"engagement_id": "ENG-2026-FIN-01", "utterance": "请核查科目 1122.01-RMB 华东区应收账款坏账计提比例"},
+        {"engagement_id": "ENG-2026-PROC-02", "utterance": "该科目涉及的三家投标人合同额是多少"}
+      ]
+    },
+    "idempotent_retry": {
+      "description": "同一 request_id 业务单重试不重复记账",
+      "auditor_id": "auditor_lin",
+      "engagement_id": "ENG-2026-FIN-01",
+      "query_ts": "2026-08-15T14:00:00Z",
+      "request_id": "REQ-2026-DEG-0001",
+      "query": "核查 1122.01-RMB 华东区应收账款函证余额"
     }
   }
 }

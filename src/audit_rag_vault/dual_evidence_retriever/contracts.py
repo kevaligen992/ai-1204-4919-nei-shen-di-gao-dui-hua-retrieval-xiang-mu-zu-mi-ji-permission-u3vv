@@ -112,6 +112,7 @@ class RetrievalResponse:
     blocked_revision_ids: tuple[str, ...]
     pruned_revision_ids: tuple[str, ...]
     hits: tuple[RetrievalHit, ...]
+    denied_reason_codes: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -129,4 +130,5 @@ class RetrievalResponse:
             "blocked_revision_ids": list(self.blocked_revision_ids),
             "pruned_revision_ids": list(self.pruned_revision_ids),
             "hits": [h.to_dict() for h in self.hits],
+            "denied_reason_codes": list(self.denied_reason_codes),
         }

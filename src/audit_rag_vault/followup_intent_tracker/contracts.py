@@ -60,7 +60,12 @@ class IntentSlotSpan:
 
 @dataclasses.dataclass(frozen=True)
 class TrackerState:
-    """Carried dialogue focus across multi-turn internal audit follow-ups."""
+    """Carried dialogue focus across multi-turn internal audit follow-ups.
+
+    The state is bound to a single engagement (project team); a follow-up turn
+    arriving under a different engagement_id triggers a focus quarantine reset
+    so cross-project teams cannot inherit subject/topic context via追问.
+    """
 
     session_id: str
     active_subject_codes: tuple[str, ...] = ()
@@ -68,6 +73,7 @@ class TrackerState:
     active_entities: tuple[str, ...] = ()
     active_periods: tuple[str, ...] = ()
     turn_count: int = 0
+    engagement_id: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -77,6 +83,7 @@ class TrackerState:
             "active_entities": list(self.active_entities),
             "active_periods": list(self.active_periods),
             "turn_count": self.turn_count,
+            "engagement_id": self.engagement_id,
         }
 
 
@@ -114,6 +121,7 @@ class RewriteResult:
     slots: tuple[IntentSlotSpan, ...]
     candidates: tuple[BeamCandidate, ...]
     updated_state: TrackerState
+    cross_engagement_reset: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -124,4 +132,5 @@ class RewriteResult:
             "slots": [slot.to_dict() for slot in self.slots],
             "candidates": [cand.to_dict() for cand in self.candidates],
             "updated_state": self.updated_state.to_dict(),
+            "cross_engagement_reset": self.cross_engagement_reset,
         }

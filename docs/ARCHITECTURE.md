@@ -1,7 +1,7 @@
 # 架构与核心设计 · audit_rag_vault · 内审底稿对话检索与项目组密级权限版本失效系统
 
 - **运行栈**：Python 3.11 标准库（CLI + HTTP JSON API + SQLite WAL）
-- **核心机制**：面向内部审计底稿核查的多轮对话 RAG 后端引擎，串联原文字符级偏移索引、长度归一化防循环改写束搜索、项目组密级与半开授权窗前置裁剪、底稿修订替代链环/重叠检测与指纹缓存失效、双路 BM25 + 向量 RRF/IPS 秩融合检索、温度校准置信拒识与 SQLite WAL 零泄密合规台账。
+- **核心机制**：面向内部审计底稿核查的多轮对话 RAG 后端引擎，串联原文字符级偏移索引、长度归一化防循环改写束搜索、项目组密级与半开授权窗前置裁剪、底稿修订替代链环/重叠检测与指纹缓存失效、双路 BM25 + 向量 RRF/IPS 秩融合检索、温度校准置信拒识、拒答披露口径裁定与原文裁剪，以及 request_id 幂等的 SQLite WAL 零泄密合规台账。
 - **业务场景**：内部审计师与合规复核团队在多项目隔离与底稿频繁修订环境下进行多轮追问核查，严格阻断越权密级泄密、过期/作废底稿引用与域外幻觉回答。
 
 ## 子系统与模块边界
@@ -15,6 +15,7 @@
 | `底稿修订失效链` | 维护底稿修订替代图、拦截环依赖与生效窗重叠并输出版本配置失效指纹 | `src/audit_rag_vault/revision_expiry_chain/lineage_graph.py` `src/audit_rag_vault/revision_expiry_chain/contracts.py` `src/audit_rag_vault/revision_expiry_chain/service.py` | `tests/test_revision_expiry_chain.py` |
 | `逐句引用核验与拒识` | 校验逐句原文偏移与数值一致性并执行温度缩放概率校准与 OOD 能量拒识 | `src/audit_rag_vault/citation_span_verifier/grounding_calibrator.py` `src/audit_rag_vault/citation_span_verifier/contracts.py` `src/audit_rag_vault/citation_span_verifier/service.py` | `tests/test_citation_span_verifier.py` |
 | `合规台账与原子导出` | 校验零泄密不变量、落盘 SQLite WAL 合规核查台账并原子导出 JSON 快照 | `src/audit_rag_vault/audit_rag_journal/compliance_ledger.py` `src/audit_rag_vault/audit_rag_journal/contracts.py` `src/audit_rag_vault/audit_rag_journal/service.py` | `tests/test_audit_rag_journal.py` |
+| `拒答披露口径裁定` | 裁定越权拒答披露口径（明示拦截 vs 统一模糊）、产出合规答复报告并对回查底稿/授权/台账导出执行原文裁剪 | `src/audit_rag_vault/denial_disclosure_adjudicator/adjudicator.py` `src/audit_rag_vault/denial_disclosure_adjudicator/redactor.py` `src/audit_rag_vault/denial_disclosure_adjudicator/contracts.py` `src/audit_rag_vault/denial_disclosure_adjudicator/service.py` | `tests/test_denial_disclosure_adjudicator.py` |
 
 ## 关键工程约束与不变量
 
@@ -28,3 +29,6 @@
 | INV-06 | 多轮改写束搜索偏好极短空串、陷入复读循环，或 BIO 槽位出现 `O -> I-SUBJ` 非法转移：应用 Wu 长度归一化与 n-gram 重复阻断，Viterbi 对非法 BIO 转移施加 `-1e9` 硬掩码 | `src/audit_rag_vault/followup_intent_tracker/rewrite_beam.py:221` | `tests/test_followup_intent_tracker.py::TestFollowupIntentTracker::test_length_normalized_beam_blocks_short_collapse_and_loops` |
 | INV-07 | BM25 与向量余弦异构分数直接相加被单路垄断，或历史高曝光旧底稿压制低曝光定稿：使用基于秩序的 RRF 融合（正尺度缩放严格不变）并结合符号门控 IPS 逆倾向纠偏 | `src/audit_rag_vault/dual_evidence_retriever/rrf_ranker.py:140` | `tests/test_dual_evidence_retriever.py::TestDualEvidenceRetriever::test_rrf_ranking_strictly_invariant_to_250x_channel_scale_shift` |
 | INV-08 | 底稿替代/作废、授权撤销或检索超参变更后仍静默复用旧查询缓存：以 `code_version + policy_digest + lineage_digest + acl_digest + config_digest` 构造复合指纹键自动失效 | `src/audit_rag_vault/revision_expiry_chain/lineage_graph.py:121` | `tests/test_revision_expiry_chain.py::TestRevisionExpiryChain::test_fingerprint_invalidates_on_revision_supersede_revoke_or_policy_change` |
+| INV-09 | 越权追问高密底稿时明示拦截会旁证涉密底稿存在、统一模糊又降低协查效率：M8 按主体可信度/提权路径/探测频次自适应裁定披露口径，模糊口径与真实无匹配同形（拒答码、文案按可检索语料镜像、拦截计数清零），完整裁定留存合规答复报告仅供特权角色调取 | `src/audit_rag_vault/denial_disclosure_adjudicator/adjudicator.py:30` | `tests/test_denial_disclosure_adjudicator.py::TestComplianceAnswerReportAndIdempotency::test_opaque_denial_is_indistinguishable_from_genuine_no_match` |
+| INV-10 | 未授权/撤权账号回查底稿、授权与台账导出泄原文：三个回查面统一按请求者查看时刻的有效授权（项目组 + 密级）裁剪原文，匿名全裁剪，非特权仅见本人授权行 | `src/audit_rag_vault/denial_disclosure_adjudicator/redactor.py:20` | `tests/test_denial_disclosure_adjudicator.py::TestClearanceScopedDisclosureBoundaries::test_journal_export_never_leaks_raw_text_beyond_authority` |
+| INV-11 | 同单重试重复记账或跨项目组借追问泄密：`request_id` 派生条目键幂等落盘（重试去重并计 `deduplicated_retries`）；会话焦点绑定项目组，跨组追问清空继承焦点后改写 | `src/audit_rag_vault/audit_rag_journal/compliance_ledger.py:105` `src/audit_rag_vault/followup_intent_tracker/service.py:34` | `tests/test_audit_rag_journal.py::TestAuditRagJournal::test_same_request_id_retry_is_recorded_exactly_once` `tests/test_denial_disclosure_adjudicator.py::TestCrossEngagementFollowupGuard::test_cross_engagement_turn_quarantines_carried_focus` |

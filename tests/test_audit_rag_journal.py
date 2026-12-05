@@ -91,7 +91,9 @@ class TestAuditRagJournal(unittest.TestCase):
 
     def test_record_clean_grounded_interaction_passes_zero_leakage(self) -> None:
         rw, ret, ver = self._sample_artifacts()
-        entry = self.service.record_interaction("SES-J1", rw, ret, ver)
+        outcome = self.service.record_interaction("SES-J1", rw, ret, ver)
+        self.assertFalse(outcome.deduplicated)
+        entry = outcome.entry
         self.assertTrue(entry.leakage_check.passed)
         self.assertEqual(entry.cited_revision_ids, ("REV-AR-V2",))
         self.assertEqual(entry.blocked_unauthorized_count, 1)
@@ -142,6 +144,36 @@ class TestAuditRagJournal(unittest.TestCase):
             # Confirm no lingering temporary files from atomic write
             leftover = [p.name for p in target.parent.iterdir() if p.name.startswith(".vault_tmp_")]
             self.assertEqual(leftover, [])
+
+    def test_same_request_id_retry_is_recorded_exactly_once(self) -> None:
+        rw, ret, ver = self._sample_artifacts()
+        first = self.service.record_interaction("SES-J1", rw, ret, ver, request_id="REQ-001")
+        self.assertFalse(first.deduplicated)
+        total_after_first = self.service.summarize().total_queries
+
+        rw2, ret2, ver2 = self._sample_artifacts(turn_count=9)
+        second = self.service.record_interaction("SES-J1", rw2, ret2, ver2, request_id="REQ-001")
+        self.assertTrue(second.deduplicated)
+        self.assertEqual(second.entry.entry_id, first.entry.entry_id)
+        self.assertEqual(self.service.summarize().total_queries, total_after_first)
+        self.assertEqual(self.service.summarize().deduplicated_retries, 1)
+
+        matches = self.service.list_entries(request_id="REQ-001")
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0].request_id, "REQ-001")
+
+    def test_distinct_request_ids_and_missing_request_id_record_separately(self) -> None:
+        rw, ret, ver = self._sample_artifacts()
+        self.service.record_interaction("SES-J1", rw, ret, ver, request_id="REQ-A")
+        rw2, ret2, ver2 = self._sample_artifacts()
+        self.service.record_interaction("SES-J1", rw2, ret2, ver2, request_id="REQ-B")
+        rw3, ret3, ver3 = self._sample_artifacts(turn_count=1)
+        rw4, ret4, ver4 = self._sample_artifacts(turn_count=2)
+        self.service.record_interaction("SES-J1", rw3, ret3, ver3)
+        self.service.record_interaction("SES-J1", rw4, ret4, ver4)
+        summary = self.service.summarize()
+        self.assertEqual(summary.total_queries, 4)
+        self.assertEqual(summary.deduplicated_retries, 0)
 
     def test_filter_entries_by_session_and_auditor(self) -> None:
         rw1, ret1, ver1 = self._sample_artifacts(turn_count=1)

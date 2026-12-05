@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 import threading
@@ -18,12 +19,17 @@ from audit_rag_vault.followup_intent_tracker.contracts import DialogueTurn
 from audit_rag_vault.revision_expiry_chain.contracts import WorkpaperRevisionRecord
 from audit_rag_vault.workpaper_chunk_indexer.contracts import WorkpaperSourceDoc
 
+
+def _default_view_ts() -> str:
+    """Current UTC timestamp for requester-scoped read surfaces when none is supplied."""
+    return dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
+
 ROUTE_CATALOG: tuple[dict[str, str], ...] = (
     {"method": "GET", "path": "/healthz", "summary": "Liveness & SQLite WAL readiness probe"},
     {"method": "GET", "path": "/routes", "summary": "List all registered HTTP API endpoints"},
-    {"method": "GET", "path": "/api/revisions", "summary": "List persisted workpaper revisions"},
-    {"method": "GET", "path": "/api/grants", "summary": "List project-team clearance grants"},
-    {"method": "GET", "path": "/api/journal", "summary": "Read compliance journal entries and summary"},
+    {"method": "GET", "path": "/api/revisions", "summary": "List revisions with clearance-scoped 原文 redaction"},
+    {"method": "GET", "path": "/api/grants", "summary": "List clearance grants scoped to requester authority"},
+    {"method": "GET", "path": "/api/journal", "summary": "Read journal entries with 原文 redaction per requester"},
     {"method": "POST", "path": "/api/index/chunk", "summary": "M1 chunk & exact offset index a raw workpaper"},
     {"method": "POST", "path": "/api/dialogue/rewrite", "summary": "M2 multi-turn follow-up beam query rewrite"},
     {"method": "POST", "path": "/api/acl/grant", "summary": "M3 register project-team clearance grant"},
@@ -32,8 +38,9 @@ ROUTE_CATALOG: tuple[dict[str, str], ...] = (
     {"method": "POST", "path": "/api/revisions/register", "summary": "M5 register or supersede workpaper revision"},
     {"method": "POST", "path": "/api/revisions/revoke", "summary": "M5 revoke revision and invalidate cache"},
     {"method": "POST", "path": "/api/verify", "summary": "M6 sentence-level citation span & OOD verification"},
-    {"method": "POST", "path": "/api/query", "summary": "End-to-end 7-module grounded audit RAG query"},
-    {"method": "POST", "path": "/api/journal/export", "summary": "M7 atomic JSON compliance ledger export"},
+    {"method": "POST", "path": "/api/query", "summary": "End-to-end 8-module grounded audit RAG query"},
+    {"method": "POST", "path": "/api/journal/export", "summary": "M7 atomic JSON ledger export, 原文 redacted to requester"},
+    {"method": "POST", "path": "/api/compliance/answer-report", "summary": "M8 privileged compliance answer report view"},
     {"method": "POST", "path": "/api/demo", "summary": "Execute full normal multi-turn audit demo"},
     {"method": "POST", "path": "/api/degraded", "summary": "Execute all degraded boundary/trap probes"},
 )
@@ -78,37 +85,45 @@ class AuditVaultRouter:
 
                 if verb == "GET" and path == "/api/revisions":
                     wp_id = query_params.get("workpaper_id", [None])[0]
-                    revs = self.engine.revisions.list_revisions(workpaper_id=wp_id)
+                    requester = query_params.get("auditor_id", [""])[0] or ""
+                    view_ts = query_params.get("query_ts", [None])[0] or _default_view_ts()
                     return (
                         int(HTTPStatus.OK),
-                        {
-                            "lineage_digest": self.engine.revisions.lineage_digest(),
-                            "revisions": [r.to_dict() for r in revs],
-                        },
+                        self.engine.list_revisions_scoped(
+                            requester_id=requester,
+                            query_ts=view_ts,
+                            workpaper_id=wp_id,
+                        ),
                     )
 
                 if verb == "GET" and path == "/api/grants":
                     aud = query_params.get("auditor_id", [None])[0]
                     eng = query_params.get("engagement_id", [None])[0]
-                    grants = self.engine.acl.list_grants(auditor_id=aud, engagement_id=eng)
+                    requester = query_params.get("requester_id", [""])[0] or ""
+                    view_ts = query_params.get("query_ts", [None])[0] or _default_view_ts()
                     return (
                         int(HTTPStatus.OK),
-                        {
-                            "acl_digest": self.engine.acl.acl_digest(),
-                            "grants": [g.to_dict() for g in grants],
-                        },
+                        self.engine.list_grants_scoped(
+                            requester_id=requester,
+                            query_ts=view_ts,
+                            auditor_id=aud,
+                            engagement_id=eng,
+                        ),
                     )
 
                 if verb == "GET" and path == "/api/journal":
                     sess = query_params.get("session_id", [None])[0]
                     aud = query_params.get("auditor_id", [None])[0]
-                    entries = self.engine.journal.list_entries(session_id=sess, auditor_id=aud, limit=100)
+                    requester = query_params.get("requester_id", [""])[0] or ""
+                    view_ts = query_params.get("query_ts", [None])[0] or _default_view_ts()
                     return (
                         int(HTTPStatus.OK),
-                        {
-                            "summary": self.engine.journal.summarize().to_dict(),
-                            "entries": [e.to_dict() for e in entries],
-                        },
+                        self.engine.list_journal_scoped(
+                            requester_id=requester,
+                            query_ts=view_ts,
+                            session_id=sess,
+                            auditor_id=aud,
+                        ),
                     )
 
                 if verb == "POST" and path == "/api/index/chunk":
@@ -249,19 +264,41 @@ class AuditVaultRouter:
                     return (int(HTTPStatus.OK), report.to_dict())
 
                 if verb == "POST" and path == "/api/query":
+                    auditor_id = str(body["auditor_id"])
+                    query_ts = str(body["query_ts"])
                     result = self.engine.query_turn(
                         session_id=str(body.get("session_id", "API-SES-01")),
-                        auditor_id=str(body["auditor_id"]),
+                        auditor_id=auditor_id,
                         engagement_id=str(body["engagement_id"]),
-                        query_ts=str(body["query_ts"]),
+                        query_ts=query_ts,
                         utterance=str(body["utterance"]),
+                        request_id=body.get("request_id"),
                     )
+                    include_report = bool(body.get("include_compliance_report", False))
+                    if not (
+                        include_report
+                        and self.engine.disclosure.is_privileged(auditor_id, query_ts)
+                    ):
+                        result.pop("compliance_report", None)
                     return (int(HTTPStatus.OK), result)
 
                 if verb == "POST" and path == "/api/journal/export":
                     export_path = str(body.get("export_path", "./data/compliance_journal_export.json"))
-                    exported = self.engine.journal.export_json(export_path)
-                    return (int(HTTPStatus.OK), exported.to_dict())
+                    exported = self.engine.export_journal_scoped(
+                        export_path,
+                        requester_id=str(body.get("requester_id", "") or ""),
+                        query_ts=str(body.get("query_ts") or _default_view_ts()),
+                    )
+                    return (int(HTTPStatus.OK), exported)
+
+                if verb == "POST" and path == "/api/compliance/answer-report":
+                    report = self.engine.get_compliance_answer_report(
+                        requester_id=str(body.get("requester_id", "") or ""),
+                        query_ts=str(body.get("query_ts") or _default_view_ts()),
+                        entry_id=body.get("entry_id"),
+                        request_id=body.get("request_id"),
+                    )
+                    return (int(HTTPStatus.OK), report)
 
                 if verb == "POST" and path == "/api/demo":
                     return (int(HTTPStatus.OK), self.engine.run_demo())
@@ -284,11 +321,14 @@ class AuditVaultRouter:
                     },
                 )
             except AuditVaultError as err:
-                status = (
-                    int(HTTPStatus.CONFLICT)
-                    if err.code in {"REVISION_CYCLE_DETECTED", "REVISION_WINDOW_OVERLAP"}
-                    else int(HTTPStatus.BAD_REQUEST)
-                )
+                if err.code in {"REVISION_CYCLE_DETECTED", "REVISION_WINDOW_OVERLAP"}:
+                    status = int(HTTPStatus.CONFLICT)
+                elif err.code == "COMPLIANCE_REPORT_FORBIDDEN":
+                    status = int(HTTPStatus.FORBIDDEN)
+                elif err.code == "COMPLIANCE_REPORT_NOT_FOUND":
+                    status = int(HTTPStatus.NOT_FOUND)
+                else:
+                    status = int(HTTPStatus.BAD_REQUEST)
                 return (status, {"error": err.to_dict()})
             except ValueError as err:
                 return (
